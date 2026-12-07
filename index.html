@@ -303,7 +303,8 @@
         title: `Country: ${country} | Category: ${category}`,
         xaxis: {
           title: "Share of Votes (%)",
-          range: [0, 100]
+          range: [0, 100],
+          fixedrange: true      // stop double-click / double-tap from rescaling the axis
         },
         yaxis: {
           automargin: false,
@@ -311,7 +312,8 @@
           categoryorder: "array",
           categoryarray: parties,
           tickangle: -25,
-          ticklabelstandoff: 8
+          ticklabelstandoff: 8,
+          fixedrange: true
         },
         legend: {
           orientation: "h",
@@ -333,7 +335,8 @@
         responsive: true,
         displayModeBar: false,
         scrollZoom: false,
-        staticPlot: false
+        staticPlot: false,
+        doubleClick: false      // no reset/autosize on double-click (desktop) or double-tap (mobile)
       }).then(function(gd) {
 
         setOverlayCursor('default');
