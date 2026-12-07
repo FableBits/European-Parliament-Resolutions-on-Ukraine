@@ -74,6 +74,72 @@
     const GAP_RATIO = 0.45;     // same value you use in bargap
     const TOP_BOTTOM_PX = 220;
 
+    // ---- Narrow-screen (phone) layout. Desktop layout is not affected. ----
+    const NARROW_PX = 600;            // chart narrower than this -> phone layout
+    const MOBILE_TICK_ANGLE = -25;    // tilt of the party names on phones (0 = horizontal)
+    const MOBILE_FONT_PX = 11;        // party-name font size on phones
+    const MOBILE_LINE_SPACING = 1.0;  // gap between the two lines of one name, in em (Plotly default: 1.3)
+
+    function isNarrow() {
+      return document.getElementById("chart").clientWidth < NARROW_PX;
+    }
+
+    // Split a party name into two lines at the space closest to its middle.
+    function wrapInTwo(name) {
+      const words = name.split(" ");
+      if (words.length < 2) return name;
+      let best = 1, bestDiff = Infinity;
+      for (let i = 1; i < words.length; i++) {
+        const diff = Math.abs(words.slice(0, i).join(" ").length - words.slice(i).join(" ").length);
+        if (diff < bestDiff) { bestDiff = diff; best = i; }
+      }
+      return words.slice(0, best).join(" ") + "<br>" + words.slice(best).join(" ");
+    }
+
+    // Plotly puts 1.3em between lines of a label and has no setting for it.
+    // On phones, pull the two lines of each name closer together (keeping the
+    // label centred on its bar) so the gap between parties stays clearly larger.
+    function tightenNameLines(gd) {
+      if (!isNarrow()) return;
+      const DEFAULT = 1.3;
+      gd.querySelectorAll(".ytick text").forEach(t => {
+        const lines = t.querySelectorAll("tspan.line");
+        const n = lines.length;
+        if (n < 2) return;
+        const shift = (n - 1) * (DEFAULT - MOBILE_LINE_SPACING) / 2;
+        lines.forEach((ln, k) => ln.setAttribute("dy", (k * MOBILE_LINE_SPACING + shift) + "em"));
+      });
+    }
+
+    // On phones the bar area alone is too narrow for a 2 x 2 legend ("Did not vote"
+    // got cut off), so the legend may extend left over the party-name column.
+    // Its position depends on the real left margin, which changes with the party
+    // names shown (i.e. the filters) and the screen width, so it is set after drawing:
+    // step 1 moves it near the chart's left edge (so it has room for 2 columns),
+    // step 2 centres what is visible (symbols + labels) across the chart.
+    const MOBILE_LEGEND_INSET_PX = 30;
+    function placeNarrowLegend(gd) {
+      if (!isNarrow() || !gd._fullLayout || !gd._fullLayout._size) return;
+      const sz = gd._fullLayout._size;
+      const current = (gd.layout.legend && gd.layout.legend.x) || 0;
+      const svg = gd.querySelector("svg.main-svg");
+      const symbols = [...gd.querySelectorAll(".legend .legendpoints")];
+      const labels = [...gd.querySelectorAll(".legend .legendtext")];
+      let x;
+      if (current === 0 || !svg || !symbols.length || !labels.length) {
+        x = (MOBILE_LEGEND_INSET_PX - sz.l) / sz.w;                            // step 1
+      } else {
+        const box = svg.getBoundingClientRect();
+        const leftGap = Math.min(...symbols.map(e => e.getBoundingClientRect().left)) - box.left;
+        const rightGap = box.right - Math.max(...labels.map(e => e.getBoundingClientRect().right));
+        x = current + ((rightGap - leftGap) / 2) / sz.w;                       // step 2
+      }
+      if (Math.abs(current - x) * sz.w > 2) {   // ignore tiny moves, so no redraw loop
+        // moving only the legend doesn't fire 'plotly_afterplot', so run step 2 here
+        Plotly.relayout(gd, {"legend.x": x}).then(function() { placeNarrowLegend(gd); });
+      }
+    }
+
     const positionOrder = [
       "VotePosition.FOR",
       "VotePosition.AGAINST",
@@ -292,6 +358,7 @@
 
       const country = countrySelect.value;
       const category = categorySelect.value;
+      const narrow = isNarrow();
 
       const layout = {
         barmode: "stack",
@@ -328,6 +395,46 @@
         dragmode: false,
       };
 
+      if (narrow) {
+        // Title on two lines at the top, legend centred underneath it,
+        // so they no longer overlap.
+        // Font shrinks (max 15px) so the longer title line fits the chart width,
+        // e.g. "Category: Immigration - Humanitarian Aid" on small phones.
+        const titleLines = [`Country: ${country}`, `Category: ${category}`];
+        const longest = Math.max(...titleLines.map(t => t.length));
+        const chartW = document.getElementById("chart").clientWidth;
+        const titleSize = Math.max(10, Math.min(15, Math.floor(0.95 * chartW / (0.54 * longest))));
+        const smallPhone = chartW < 340;   // e.g. 320px-wide phones: smaller legend so it stays 2 x 2
+        layout.title = {
+          text: titleLines.join("<br>"),
+          font: {size: titleSize},
+          x: 0.5, xanchor: "center",
+          yref: "container", y: 1, yanchor: "top",
+          pad: {t: 20}          // Plotly anchors a 2-line title by its first line; this keeps it inside the frame
+        };
+        layout.legend = {
+          orientation: "h",
+          x: 0, xanchor: "left",       // real position set in placeNarrowLegend()
+          y: 1.0, yanchor: "bottom",
+          entrywidth: smallPhone ? 90 : 110, entrywidthmode: "pixels",    // 2 x 2 grid
+          font: {size: smallPhone ? 10 : 11},
+          title: {text: ""},
+          traceorder: "normal"
+        };
+        // Party names on two lines; the bar data keeps the full names,
+        // so the tap/hover labels still show each name on one line.
+        layout.yaxis = Object.assign({}, layout.yaxis, {
+          tickmode: "array",
+          tickvals: parties,
+          ticktext: parties.map(wrapInTwo),
+          tickangle: MOBILE_TICK_ANGLE,
+          tickfont: {size: MOBILE_FONT_PX},
+          ticklabelstandoff: 4,
+          automargin: true      // left margin sized to the (now shorter) names
+        });
+        layout.margin = {l: 4, r: 12, t: 110, b: 60};
+      }
+
       // Use .then() so event bindings happen after Plotly has fully rendered
       // and attached its own event system to the div. This also re-binds on
       // every makeFigure() call because newPlot() purges the previous plot.
@@ -339,11 +446,36 @@
         doubleClick: false      // no reset/autosize on double-click (desktop) or double-tap (mobile)
       }).then(function(gd) {
 
+        tightenNameLines(gd);
+        placeNarrowLegend(gd);
+        gd.on('plotly_afterplot', function() {
+          tightenNameLines(gd);
+          placeNarrowLegend(gd);
+        });
+
         setOverlayCursor('default');
         gd.on('plotly_hover', function() { setOverlayCursor('pointer'); });
         gd.on('plotly_unhover', function() { setOverlayCursor('default'); });
       });
     } 
+
+    // Redraw when the width crosses the phone/desktop threshold (e.g. rotating
+    // a phone), or changes while in phone layout (title size, legend position).
+    // Height-only resizes - a phone's address bar hiding while scrolling - are
+    // ignored, so the chart doesn't redraw while you scroll.
+    let lastNarrow = isNarrow();
+    let lastWidth = document.getElementById("chart").clientWidth;
+    let resizeTimer = null;
+    window.addEventListener("resize", function() {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(function() {
+        const w = document.getElementById("chart").clientWidth;
+        if (w === lastWidth) return;
+        lastWidth = w;
+        const n = isNarrow();
+        if (n !== lastNarrow || n) { lastNarrow = n; makeFigure(); }
+      }, 150);
+    });
 
     countrySelect.addEventListener("change", makeFigure);
     categorySelect.addEventListener("change", makeFigure);
